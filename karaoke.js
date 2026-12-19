@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Youtube HTML5 Karaoke
 // @namespace    https://github.com/heyqule/youtubekaraoke
-// @version      1.4.0
+// @version      1.5.0
 // @description  HTML5 Karaoke Vocal Control, support center channel cut on regular MV, left/right channel vocal/instrumental mixed MVs.  Support: Youtube and Bilibili
 // @description:zh  HTML5 卡拉OK人声控制，支持常规MV中置声道切换，左右声道人声/器乐混合MV。支持：Youtube 和 Bilibili
 // @description:ja  HTML5 カラオケ ボーカル コントロール、通常の MV でのセンター チャンネル カット、左/右チャンネルのボーカル/インストゥルメンタル ミックス MV をサポート。サポート: Youtube, Bilibili
@@ -12,7 +12,6 @@
 // @require      https://code.jquery.com/jquery-4.0.0-beta.min.js
 // @require      https://cdn.jsdelivr.net/npm/js-md5@0.7.3/build/md5.min.js
 // @grant        unsafeWindow
-// @grant        GM.xmlHttpRequest
 // @grant        window.onurlchange
 // @run-at       document-end
 // ==/UserScript==
@@ -74,7 +73,7 @@
     let youtubeDarkThemeUiAttachTo = 'div#primary div#alerts';
     let buttonTag = '<button />';
     let buttonClass = 'ytp-karaoke-button ytp-button';
-    let buttonStyle = 'position: relative; top:-1.5rem; padding-left:1rem; font-size:2rem; cursor: pointer;';
+    let buttonStyle = 'display: inline-flex; align-items: center; justify-content: center; vertical-align: top; font-size:2rem; cursor: pointer;';
     let urlChangePattern = 'watch';
     let getSongId = function() {
         let queryString = window.location.search;
@@ -122,7 +121,9 @@
             text: '🎤',
             style: buttonStyle,
             'aria-haspopup': 'true',
-            onClick: 'KaraokePluginSwitch();'
+            click: function() {
+                KaraokePlugin.switch();
+            }
         });
         //Control Panel
         let controlPanel, channelAdjustControl, highPassAdjustControl, lowPassAdjustControl, gainAdjustControl;
@@ -150,42 +151,54 @@
                     style: titleStyle
                 }));
 
-                channelAdjustControl = $('<input>',{
+                channelAdjustControl = $('<input>', {
                     type: 'range',
                     id: 'channelshift',
                     min: 0,
                     max: 3,
                     value: channelAdjustedValue,
                     step: 1,
-                    onchange: 'KaraokePluginChannelAdjust(this)'
+                    change: function() {
+                        KaraokePlugin.channelAdjust(this);
+                    }
                 });
-                highPassAdjustControl = $('<input>',{
+
+                highPassAdjustControl = $('<input>', {
                     type: 'range',
                     id: 'highpass',
                     min: 50,
                     max: 400,
                     value: highPassAdjustedValue,
                     step: 10,
-                    onchange: 'KaraokePluginHighPassAdjust(this)'
+                    change: function() {
+                        KaraokePlugin.highPassAdjust(this);
+                    }
                 });
-                lowPassAdjustControl = $('<input>',{
+
+                lowPassAdjustControl = $('<input>', {
                     type: 'range',
                     id: 'lowpass',
                     min: 2000,
                     max: 8000,
                     value: lowPassAdjustedValue,
                     step: 200,
-                    onchange: 'KaraokePluginLowPassAdjust(this)'
-                })
-                gainAdjustControl = $('<input>',{
+                    change: function() {
+                        KaraokePlugin.lowPassAdjust(this);
+                    }
+                });
+
+                gainAdjustControl = $('<input>', {
                     type: 'range',
                     id: 'micgain',
                     min: 0,
                     max: 2,
                     value: gainAdjustedValue,
                     step: 0.1,
-                    onchange: 'KaraokePluginMicGainAdjust(this)'
-                })
+                    change: function() {
+                        KaraokePlugin.micGainAdjust(this);
+                    }
+                });
+
 
                 controlPanel.append(
                     $('<div>',{style: columnStyle}).
@@ -209,6 +222,7 @@
 
                 controlPanel.append(secondColumn);
 
+                console.log('attaching theme...')
                 if (isYoutubeDarkTheme) {
                     controlPanel.insertBefore(youtubeDarkThemeUiAttachTo);
                 }
@@ -750,46 +764,30 @@
         KaraokePlugin.setupAudioSource(mediaElement);
         console.log("setting up menu");
         KaraokePlugin.setupMenu(targetContainer);
-
-        unsafeWindow.KaraokePluginSwitch = function() {
-            KaraokePlugin.switch();
-        }
-        unsafeWindow.KaraokePluginMicGainAdjust = function(element) {
-            KaraokePlugin.micGainAdjust(element);
-        }
-        unsafeWindow.KaraokePluginChannelAdjust = function(element) {
-            KaraokePlugin.channelAdjust(element);
-        }
-        unsafeWindow.KaraokePluginHighPassAdjust = function(element) {
-            KaraokePlugin.highPassAdjust(element);
-        }
-        unsafeWindow.KaraokePluginLowPassAdjust = function(element) {
-            KaraokePlugin.lowPassAdjust(element);
-        }
     }
 
-    window.addEventListener("popstate", (event) => {
-        console.log('Event: popstate, reload setting');
-        KaraokePlugin.loadSetting();
-        if(KaraokePlugin.isFilterOn()) {
-            KaraokePlugin.switch();
-            KaraokePlugin.switch();
+    function handleUrlChange() {
+        if (window.location.href.includes(urlChangePattern)) {
+            KaraokePlugin.loadSetting();
+            if (KaraokePlugin.isFilterOn()) {
+                KaraokePlugin.switch();
+                KaraokePlugin.switch();
+            }
         }
-    });
+    }
 
     if (window.onurlchange === null) {
         console.log('Url Change Event. Setup');
         window.addEventListener('urlchange', (info) => {
-             console.log('Url Changed, reload setting.');
-             if (window.location.href.includes(urlChangePattern)) {
-                KaraokePlugin.loadSetting();
-                if(KaraokePlugin.isFilterOn()) {
-                    KaraokePlugin.switch();
-                    KaraokePlugin.switch();
-                }
-            }
+            console.log('Url Changed, reload setting.', info.url);
+            handleUrlChange();
         });
     }
+
+    unsafeWindow.addEventListener('popstate', () => {
+        console.log('Event: popstate, reload setting');
+        handleUrlChange();
+    });
 
 
 })(jQuery, md5);
