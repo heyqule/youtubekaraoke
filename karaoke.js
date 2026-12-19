@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Youtube HTML5 Karaoke
+// @name         Youtube HTML5 Karaoke (Vocal Trimmer)
 // @namespace    https://github.com/heyqule/youtubekaraoke
-// @version      1.5.0
+// @version      1.6.0
 // @description  HTML5 Karaoke Vocal Control, support center channel cut on regular MV, left/right channel vocal/instrumental mixed MVs.  Support: Youtube and Bilibili
 // @description:zh  HTML5 卡拉OK人声控制，支持常规MV中置声道切换，左右声道人声/器乐混合MV。支持：Youtube 和 Bilibili
 // @description:ja  HTML5 カラオケ ボーカル コントロール、通常の MV でのセンター チャンネル カット、左/右チャンネルのボーカル/インストゥルメンタル ミックス MV をサポート。サポート: Youtube, Bilibili
@@ -281,143 +281,160 @@
             return filter;
         }
 
-        /**
-         *  Cut common vocal frequencies @ center
-         *  Algo origin: https://github.com/stanton119/YouTube-Karaoke
-         */
+/**
+ *  Cut common vocal frequencies @ center (mono mid-band)
+ *  Algo origin: https://github.com/stanton119/YouTube-Karaoke
+ *  LLM Improved: LR4 crossovers (no resonant bumps), level-matched mono sum, L/R balance trim
+ */
         let _cutCenterV1 = function()
         {
-            //cutoff frequencies
+            // Cutoff frequencies (recommended: f1 ~ 180-220 Hz, f2 ~ 6000-8000 Hz)
             let f1 = highPassAdjustedValue;
             let f2 = lowPassAdjustedValue;
-            console.log('setting center cut v1 @'+f1+' - '+f2);
-            //splitter and gains
-            let splitter, gainL, gainR;
-            //biquadFilters
-            let filterLP1, filterHP1, filterLP2, filterHP2;
-            let filterLP3, filterHP3, filterLP4, filterHP4;
-            //phase inversion filter
-            splitter = audioContext.createChannelSplitter(2);
-            gainL = audioContext.createGain();
-            gainR = audioContext.createGain();
-            gainL.gain.value = 1;
-            gainR.gain.value = -1;
-            splitter.connect(gainL, 0);
-            splitter.connect(gainR, 1);
-            gainL.connect(audioContext.destination);
-            gainR.connect(audioContext.destination);
-            //biquad filters
-            filterLP1 = _createBiquadFilter("lowpass",f2,1);
-            filterLP2 = _createBiquadFilter("lowpass",f1,1);
-            filterLP3 = _createBiquadFilter("lowpass",f2,1);
-            filterLP4 = _createBiquadFilter("lowpass",f1,1);
 
-            filterHP1 = _createBiquadFilter("highpass",f1,1);
-            filterHP2 = _createBiquadFilter("highpass",f2,1);
-            filterHP3 = _createBiquadFilter("highpass",f1,1);
-            filterHP4 = _createBiquadFilter("highpass",f2,1);
-            //connect filters
-            audioSource.connect(filterLP1);
+            // Butterworth Q in dB (-3.0103 dB): cascading 2 forms a flat 4th-order Linkwitz-Riley (LR4) crossover
+            const LR4_Q = 20 * Math.log10(Math.SQRT1_2);
+
+            console.log('setting center cut v1 @' + f1 + ' - ' + f2);
+
+            // Master output bus
+            let masterOut = audioContext.createGain();
+            masterOut.gain.value = 1.0;
+            masterOut.connect(audioContext.destination);
+
+            // --- LOW BAND (< f1): stereo preserved (bass / kick) ---
+            let filterLP2 = _createBiquadFilter('lowpass', f1, LR4_Q);
+            let filterLP4 = _createBiquadFilter('lowpass', f1, LR4_Q);
             audioSource.connect(filterLP2);
+            filterLP2.connect(filterLP4);
+            filterLP4.connect(masterOut);
+
+            // --- HIGH BAND (> f2): stereo preserved (cymbals / air) ---
+            let filterHP2 = _createBiquadFilter('highpass', f2, LR4_Q);
+            let filterHP4 = _createBiquadFilter('highpass', f2, LR4_Q);
             audioSource.connect(filterHP2);
+            filterHP2.connect(filterHP4);
+            filterHP4.connect(masterOut);
+
+            // --- MID BAND (f1 - f2): mono center-cut (L - R) ---
+            let filterLP1 = _createBiquadFilter('lowpass', f2, LR4_Q);
+            let filterLP3 = _createBiquadFilter('lowpass', f2, LR4_Q);
+            let filterHP1 = _createBiquadFilter('highpass', f1, LR4_Q);
+            let filterHP3 = _createBiquadFilter('highpass', f1, LR4_Q);
+
+            let splitter = audioContext.createChannelSplitter(2);
+            let gainL = audioContext.createGain();
+            let gainR = audioContext.createGain();
+
+            // Scale by 1/sqrt(2) (~0.707) to match stereo band loudness & prevent clipping
+            // Nudge balanceTrim (e.g. 0.95 - 1.05) if vocals are slightly off-center
+            const midGain = Math.SQRT1_2;
+            const balanceTrim = 1.0;
+            gainL.gain.value = midGain;
+            gainR.gain.value = -midGain * balanceTrim;
+
+            // Explicit mono sum before upmixing to stereo masterOut
+            let midMonoSum = audioContext.createGain();
+            midMonoSum.channelCount = 1;
+            midMonoSum.channelCountMode = 'explicit';
+
+            audioSource.connect(filterLP1);
             filterLP1.connect(filterLP3);
             filterLP3.connect(filterHP1);
             filterHP1.connect(filterHP3);
             filterHP3.connect(splitter);
-            filterLP2.connect(filterLP4);
-            filterLP4.connect(audioContext.destination);
-            filterHP2.connect(filterHP4);
-            filterHP4.connect(audioContext.destination);
-        }
 
-        /**
-         *  Cut common vocal frequencies @ center with preserve stereo field
-         *  Algo origin: https://github.com/stanton119/YouTube-Karaoke
-         */
+            splitter.connect(gainL, 0);
+            splitter.connect(gainR, 1);
+            gainL.connect(midMonoSum);
+            gainR.connect(midMonoSum);
+            midMonoSum.connect(masterOut);
+        };
+
+ /**
+ *  Cut common vocal frequencies @ center while preserving stereo field
+ *  Algo origin: https://github.com/stanton119/YouTube-Karaoke
+ *  LLM Improved: LR4 crossovers (no resonant bumps), phase-safe Side EQ, L/R balance trim
+ */
         let _cutCenterV2 = function()
         {
-            //cutoff frequencies
+            // Cutoff frequencies (recommended: f1 ~ 180-220 Hz, f2 ~ 6000-8000 Hz)
             let f1 = highPassAdjustedValue;
             let f2 = lowPassAdjustedValue;
 
-            console.log('setting center cut with stereo field @'+f1+' - '+f2);
-            // stereo conversion
+            // Butterworth Q in dB (-3.0103 dB): cascading 2 forms a flat 4th-order Linkwitz-Riley (LR4) filter
+            const LR4_Q = 20 * Math.log10(Math.SQRT1_2);
+
+            console.log('setting center cut with stereo field @' + f1 + ' - ' + f2);
+
+            // Output merger (L = ch 0, R = ch 1)
             let merger = audioContext.createChannelMerger(2);
             merger.connect(audioContext.destination);
 
-            // L_Out = (Mid+side)/2
+            // L_Out = (Mid + Side) / 2
             let gainNodeMS1_05 = audioContext.createGain();
             gainNodeMS1_05.gain.value = 0.5;
-            gainNodeMS1_05.connect(merger,0,0);
+            gainNodeMS1_05.connect(merger, 0, 0);
 
-            // R_Out = (Mid-side)/2
+            // R_Out = (Mid - Side) / 2
             let gainNodeMS2_05 = audioContext.createGain();
             gainNodeMS2_05.gain.value = 0.5;
-            gainNodeMS2_05.connect(merger,0,1);
+            gainNodeMS2_05.connect(merger, 0, 1);
 
             let gainNodeS_1 = audioContext.createGain();
             gainNodeS_1.gain.value = -1;
             gainNodeS_1.connect(gainNodeMS2_05);
 
-            // create band stop filter using two cascaded biquads
-            // inputs -> FilterLP1 & FilterLP2
-            // outputs -> splitter & destinations
+            // Split stereo input into L (0) and R (1)
+            let splitter = audioContext.createChannelSplitter(2);
 
-            // Bandstop filter = LP + HP
-            let FilterLP1 = _createBiquadFilter('lowpass', f1, 1);
-            let FilterLP2 = _createBiquadFilter('lowpass', f1, 1);
+            // Optional balance trim on R (1.0 = dead center; nudge e.g. 0.95-1.05 for slightly off-center vocals)
+            let trimR = audioContext.createGain();
+            trimR.gain.value = 1.0;
+            splitter.connect(trimR, 1);
+
+            // --- MID CHANNEL (L + R) with LR4 Band-Stop (LP @ f1 + HP @ f2) ---
+            let midSum = audioContext.createGain();
+            splitter.connect(midSum, 0);
+            trimR.connect(midSum);
+
+            let FilterLP1 = _createBiquadFilter('lowpass', f1, LR4_Q);
+            let FilterLP2 = _createBiquadFilter('lowpass', f1, LR4_Q);
+            midSum.connect(FilterLP1);
             FilterLP1.connect(FilterLP2);
 
-            let FilterHP1 = _createBiquadFilter('highpass', f2, 1);
-            let FilterHP2 = _createBiquadFilter('highpass', f2, 1);
+            let FilterHP1 = _createBiquadFilter('highpass', f2, LR4_Q);
+            let FilterHP2 = _createBiquadFilter('highpass', f2, LR4_Q);
+            midSum.connect(FilterHP1);
             FilterHP1.connect(FilterHP2);
 
-            // connect filters to left and right outputs
             FilterLP2.connect(gainNodeMS1_05);
             FilterHP2.connect(gainNodeMS1_05);
             FilterLP2.connect(gainNodeMS2_05);
             FilterHP2.connect(gainNodeMS2_05);
 
-            // band pass with gain, adds mids into the side channel
-            let gainNodeBP = audioContext.createGain();
-            gainNodeBP.gain.value = 1;
-            let FilterBP1 = _createBiquadFilter('lowpass', f2, 1);
-            let FilterBP2 = _createBiquadFilter('lowpass', f2, 1);
-            FilterBP2.connect(FilterBP1);
-
-            let FilterBP3 = _createBiquadFilter('highpass', f1, 1);
-            FilterBP3.connect(FilterBP2);
-
-            let FilterBP4 = _createBiquadFilter('highpass', f1, 1);
-            FilterBP4.connect(FilterBP3);
-
-            FilterBP1.connect(gainNodeBP);
-            gainNodeBP.connect(gainNodeS_1);
-            gainNodeBP.connect(gainNodeMS1_05);
-
-            // mid-side conversion
-            // split into L/R
-            let splitter = audioContext.createChannelSplitter(2);
-            // mid = L+R
-            splitter.connect(FilterLP1,0); // // L->filter
-            splitter.connect(FilterHP1,0);
-            splitter.connect(FilterLP1,1); // R->filter
-            splitter.connect(FilterHP1,1);
-
-            // side = L-R, 2 outputs, 2 destinations
+            // --- SIDE CHANNEL (L - R) with phase-safe Peaking EQ ---
             let gainNodeR_1 = audioContext.createGain();
             gainNodeR_1.gain.value = -1;
-            splitter.connect(gainNodeR_1,1);
+            trimR.connect(gainNodeR_1);
 
-            gainNodeR_1.connect(gainNodeS_1);
-            splitter.connect(gainNodeS_1,0);
-            gainNodeR_1.connect(gainNodeMS1_05);
-            splitter.connect(gainNodeMS1_05,0);
+            let sideSum = audioContext.createGain();
+            splitter.connect(sideSum, 0);
+            gainNodeR_1.connect(sideSum);
 
-            gainNodeR_1.connect(FilterBP4);
-            splitter.connect(FilterBP4,0);
+            // Replaces parallel BP (avoids comb-filtering and excessive stereo reverb boost)
+            let sideEQ = audioContext.createBiquadFilter();
+            sideEQ.type = 'peaking';
+            sideEQ.frequency.value = Math.sqrt(f1 * f2); // geometric center of vocal band
+            sideEQ.Q.value = 0.7;
+            sideEQ.gain.value = 2.5; // gentle +2.5 dB loudness compensation
+
+            sideSum.connect(sideEQ);
+            sideEQ.connect(gainNodeMS1_05);
+            sideEQ.connect(gainNodeS_1);
+
             audioSource.connect(splitter);
-        }
+        };
 
         /**
          * Expand left channel to both channel, drop right channel
